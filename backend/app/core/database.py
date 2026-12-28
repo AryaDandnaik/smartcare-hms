@@ -16,7 +16,7 @@ engine = create_engine(
     pool_pre_ping=True,
     pool_recycle=1800,
     echo=False,
-    connect_args={"connect_timeout": 3},
+    connect_args=settings.get_connect_args(timeout=10),
 )
 
 SessionLocal = sessionmaker(
@@ -42,8 +42,8 @@ def check_database_connection() -> tuple[bool, str]:
     Returns (is_connected, detail_message).
     Never reports a false positive when credentials are missing or MySQL is offline.
     """
-    if not settings.DB_USER:
-        return False, "DB_USER is not configured in .env"
+    if not settings.DATABASE_URL and not settings.DB_USER:
+        return False, "Neither DATABASE_URL nor DB_USER is configured"
 
     try:
         with engine.connect() as connection:

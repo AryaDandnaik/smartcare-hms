@@ -47,7 +47,7 @@ def run_migrations_online() -> None:
     connectable = create_engine(
         settings.database_url,
         poolclass=pool.NullPool,
-        connect_args={"connect_timeout": 5},
+        connect_args=settings.get_connect_args(timeout=15),
     )
 
     with connectable.connect() as connection:
