@@ -139,6 +139,8 @@ export const STORAGE_KEYS = {
   AUTH_TOKEN: 'smartcare_auth_token',
   AUTH_USER: 'smartcare_auth_user',
   CURRENCY: 'smartcare_currency',
+  THEME: 'smartcare_theme',
+  REG_DRAFT_PREFIX: 'smartcare_reg_draft_u_',
 };
 
 export const DEFAULT_TAX_RATE = 5; // 5% GST percentage sent to backend as tax_rate

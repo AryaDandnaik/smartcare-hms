@@ -37,8 +37,7 @@ def book_appointment(
     _current_user: User = Depends(require_reception),
 ) -> AppointmentDetailResponse:
     """Book a new appointment for an existing active patient and doctor (Reception only)."""
-    appt = appointment_service.create_appointment(db, payload)
-    return appointment_service._to_detail(appt)
+    return appointment_service.create_appointment(db, payload)
 
 
 @router.get("/", response_model=AppointmentListResponse)

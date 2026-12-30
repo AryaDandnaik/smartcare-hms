@@ -4,16 +4,32 @@ import { STORAGE_KEYS } from '../utils/constants';
 
 const AuthContext = createContext(null);
 
+function clearRegistrationDrafts() {
+  try {
+    const keysToRemove = [];
+    for (let i = 0; i < sessionStorage.length; i += 1) {
+      const key = sessionStorage.key(i);
+      if (key && key.startsWith(STORAGE_KEYS.REG_DRAFT_PREFIX)) {
+        keysToRemove.push(key);
+      }
+    }
+    keysToRemove.forEach((k) => sessionStorage.removeItem(k));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(() => (tokenStorage.getToken() ? tokenStorage.getUser() : null));
   const [initializing, setInitializing] = useState(() => Boolean(tokenStorage.getToken()));
   const [loading, setLoading] = useState(false);
   const [sessionExpiredMessage, setSessionExpiredMessage] = useState('');
 
-  // Clear local state if any API request receives HTTP 401
+  // Clear local state and sensitive session drafts if any API request receives HTTP 401
   useEffect(() => {
     setUnauthorizedHandler((msg) => {
       tokenStorage.clear();
+      clearRegistrationDrafts();
       setUser(null);
       setSessionExpiredMessage(msg || 'Your session has expired. Please sign in again.');
     });
@@ -70,6 +86,7 @@ export function AuthProvider({ children }) {
 
   const logout = useCallback(() => {
     tokenStorage.clear();
+    clearRegistrationDrafts();
     setUser(null);
     setSessionExpiredMessage('');
   }, []);

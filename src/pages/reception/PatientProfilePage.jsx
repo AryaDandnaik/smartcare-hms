@@ -30,7 +30,15 @@ import { DataTable } from '../../components/tables/DataTable';
 import { patientService, prescriptionService } from '../../services';
 import { useToast } from '../../context/ToastContext';
 import { GENDERS } from '../../utils/constants';
-import { capitalize, formatCurrency, formatDate, formatTime } from '../../utils/formatters';
+import {
+  calculateAgeNumber,
+  capitalize,
+  formatCurrency,
+  formatDate,
+  formatTime,
+  getTodayISO,
+  isFutureDateISO,
+} from '../../utils/formatters';
 
 function InfoRow({ label, value }) {
   return (
@@ -91,17 +99,44 @@ export function PatientProfilePage() {
     loadAll();
   }, [loadAll]);
 
+  const today = getTodayISO();
+
   const openEdit = () => {
     setEditError('');
+    const derivedAge = patient.date_of_birth
+      ? calculateAgeNumber(patient.date_of_birth)
+      : patient.age;
     setEditForm({
       full_name: patient.full_name || '',
       mobile_number: patient.mobile_number || '',
       date_of_birth: patient.date_of_birth || '',
+      age: derivedAge != null ? String(derivedAge) : '',
       gender: patient.gender || 'male',
       address: patient.address || '',
       emergency_contact: patient.emergency_contact || '',
     });
     setEditOpen(true);
+  };
+
+  const handleEditDobChange = (val) => {
+    if (!val) {
+      setEditForm((p) => ({ ...p, date_of_birth: '', age: '' }));
+      setEditError('');
+      return;
+    }
+    if (isFutureDateISO(val)) {
+      setEditForm((p) => ({ ...p, date_of_birth: val, age: '' }));
+      setEditError('Date of birth cannot be in the future.');
+      return;
+    }
+    const calc = calculateAgeNumber(val);
+    if (calc === null || calc > 150) {
+      setEditForm((p) => ({ ...p, date_of_birth: val, age: '' }));
+      setEditError('Enter a valid date of birth (age 0–150 years).');
+      return;
+    }
+    setEditForm((p) => ({ ...p, date_of_birth: val, age: String(calc) }));
+    setEditError('');
   };
 
   const handleSaveEdit = async (e) => {
@@ -111,6 +146,23 @@ export function PatientProfilePage() {
       setEditError('Full name and mobile number are required.');
       return;
     }
+    if (editForm.date_of_birth) {
+      if (isFutureDateISO(editForm.date_of_birth)) {
+        setEditError('Date of birth cannot be in the future.');
+        return;
+      }
+      const calc = calculateAgeNumber(editForm.date_of_birth);
+      if (calc === null || calc > 150) {
+        setEditError('Enter a valid date of birth (age 0–150 years).');
+        return;
+      }
+    } else if (editForm.age !== '') {
+      const n = Number(editForm.age);
+      if (Number.isNaN(n) || !Number.isInteger(n) || n < 0 || n > 150) {
+        setEditError('Age must be a whole number between 0 and 150.');
+        return;
+      }
+    }
     setSaving(true);
     setEditError('');
     try {
@@ -118,6 +170,7 @@ export function PatientProfilePage() {
         full_name: editForm.full_name.trim(),
         mobile_number: editForm.mobile_number.trim(),
         date_of_birth: editForm.date_of_birth || null,
+        age: !editForm.date_of_birth && editForm.age !== '' ? Number(editForm.age) : null,
         gender: editForm.gender || null,
         address: editForm.address.trim() || null,
         emergency_contact: editForm.emergency_contact.trim() || null,
@@ -196,6 +249,10 @@ export function PatientProfilePage() {
       </div>
     );
   }
+
+  const displayedAge = patient.date_of_birth
+    ? calculateAgeNumber(patient.date_of_birth)
+    : patient.age;
 
   const tabs = [
     { value: 'overview', label: 'Overview' },
@@ -366,7 +423,7 @@ export function PatientProfilePage() {
                 <StatusBadge status={patient.is_active ? 'active' : 'inactive'} />
               </div>
               <p className="text-xs text-ink-muted mt-1 capitalize tabular-nums">
-                {patient.age != null ? `${patient.age} years` : '—'} ·{' '}
+                {displayedAge != null ? `${displayedAge} years` : '—'} ·{' '}
                 {capitalize(patient.gender || '—')}
                 {patient.date_of_birth ? ` · DOB ${formatDate(patient.date_of_birth)}` : ''}
               </p>
@@ -404,7 +461,7 @@ export function PatientProfilePage() {
               />
               <InfoRow
                 label="Age"
-                value={patient.age != null ? `${patient.age} years` : '—'}
+                value={displayedAge != null ? `${displayedAge} years` : '—'}
               />
               <InfoRow label="Gender" value={capitalize(patient.gender || '—')} />
               <InfoRow label="Status" value={patient.is_active ? 'Active' : 'Inactive'} />
@@ -622,8 +679,25 @@ export function PatientProfilePage() {
           <Input
             label="Date of Birth"
             type="date"
+            max={today}
             value={editForm.date_of_birth || ''}
-            onChange={(e) => setEditForm((p) => ({ ...p, date_of_birth: e.target.value }))}
+            onChange={(e) => handleEditDobChange(e.target.value)}
+            hint={editForm.date_of_birth ? 'Verified DOB — Age auto-calculated' : 'Optional'}
+          />
+          <Input
+            label="Age (Years)"
+            type="number"
+            min="0"
+            max="150"
+            step="1"
+            disabled={Boolean(editForm.date_of_birth)}
+            value={editForm.age ?? ''}
+            onChange={(e) => setEditForm((p) => ({ ...p, age: e.target.value }))}
+            hint={
+              editForm.date_of_birth
+                ? 'Calculated from Date of Birth'
+                : 'Age alone cannot determine exact DOB.'
+            }
           />
           <Select
             label="Gender"

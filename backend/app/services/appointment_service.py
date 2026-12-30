@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from datetime import date, time
+from datetime import date, datetime, time, timedelta
 
 from fastapi import HTTPException, status
 from sqlalchemy import func, or_, select
@@ -48,7 +48,12 @@ def _next_appointment_code(db: Session, year: int) -> str:
     return f"{prefix}{seq:04d}"
 
 
-def _to_detail(appt: Appointment) -> AppointmentDetailResponse:
+def _to_detail(
+    appt: Appointment,
+    *,
+    requested_time: time | None = None,
+    time_auto_adjusted: bool = False,
+) -> AppointmentDetailResponse:
     return AppointmentDetailResponse(
         id=appt.id,
         appointment_code=appt.appointment_code,
@@ -72,6 +77,87 @@ def _to_detail(appt: Appointment) -> AppointmentDetailResponse:
             full_name=appt.doctor.full_name,
             department=appt.doctor.department,
             specialization=appt.doctor.specialization,
+        ),
+        requested_time=requested_time,
+        time_auto_adjusted=time_auto_adjusted,
+    )
+
+
+def _find_next_available_time(
+    db: Session,
+    *,
+    patient_id: int,
+    doctor_id: int,
+    appointment_date: date,
+    requested_time: time,
+) -> tuple[time, bool]:
+    """
+    Find the requested time or the next available minute for the same doctor and date.
+
+    Rules:
+    - Always checks existing doctor bookings on `appointment_date` inside the locked tx.
+    - If `requested_time` is free for the doctor, verifies the patient has no conflict
+      at that exact minute (raising HTTP 409 if the patient is already booked).
+    - If `requested_time` is already booked for the doctor, increments by +1 minute
+      until a minute is found where BOTH doctor and patient are free.
+    - Stops at 23:59; if no free minute remains on that date, raises HTTP 409.
+    """
+    # Use locking current reads (with_for_update) so MySQL InnoDB REPEATABLE READ
+    # always sees appointments committed by a concurrent transaction that just released
+    # the doctor row lock (otherwise a plain SELECT could see an older MVCC snapshot).
+    doc_times = set(
+        db.scalars(
+            select(Appointment.appointment_time)
+            .where(
+                Appointment.doctor_id == doctor_id,
+                Appointment.appointment_date == appointment_date,
+            )
+            .with_for_update()
+        ).all()
+    )
+    pat_times = set(
+        db.scalars(
+            select(Appointment.appointment_time)
+            .where(
+                Appointment.patient_id == patient_id,
+                Appointment.appointment_date == appointment_date,
+            )
+            .with_for_update()
+        ).all()
+    )
+
+    # Normalize seconds/microseconds to minute precision for consistent comparison.
+    base_time = time(requested_time.hour, requested_time.minute)
+    doc_minutes = {(t.hour, t.minute) for t in doc_times}
+    pat_minutes = {(t.hour, t.minute) for t in pat_times}
+
+    if (base_time.hour, base_time.minute) in pat_minutes:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "Scheduling conflict: this patient already has an appointment at "
+                f"{appointment_date} {base_time.strftime('%H:%M')}."
+            ),
+        )
+
+    if (base_time.hour, base_time.minute) not in doc_minutes:
+        return base_time, False
+
+    current_dt = datetime.combine(appointment_date, base_time)
+    end_of_day = datetime.combine(appointment_date, time(23, 59))
+    while current_dt <= end_of_day:
+        current_dt += timedelta(minutes=1)
+        if current_dt.date() != appointment_date:
+            break
+        key = (current_dt.hour, current_dt.minute)
+        if key not in doc_minutes and key not in pat_minutes:
+            return time(current_dt.hour, current_dt.minute), True
+
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail=(
+            f"No available appointment times remain on {appointment_date} "
+            "for the selected doctor after the requested time."
         ),
     )
 
@@ -182,8 +268,11 @@ def ensure_user_can_access_appointment(current_user: User, appt: Appointment) ->
         )
 
 
-def create_appointment(db: Session, payload: AppointmentCreate) -> Appointment:
-    """Book a new appointment atomically with conflict validation and code generation."""
+def create_appointment(db: Session, payload: AppointmentCreate) -> AppointmentDetailResponse:
+    """
+    Book a new appointment atomically with automatic +1 minute adjustment when
+    the requested doctor/date/time is already booked.
+    """
     year = date.today().year
     for attempt in range(MAX_CODE_RETRIES):
         try:
@@ -192,12 +281,12 @@ def create_appointment(db: Session, payload: AppointmentCreate) -> Appointment:
                 patient_id=payload.patient_id,
                 doctor_id=payload.doctor_id,
             )
-            _check_scheduling_conflicts(
+            assigned_time, auto_adjusted = _find_next_available_time(
                 db,
                 patient_id=payload.patient_id,
                 doctor_id=payload.doctor_id,
                 appointment_date=payload.appointment_date,
-                appointment_time=payload.appointment_time,
+                requested_time=payload.appointment_time,
             )
 
             fee = (
@@ -211,14 +300,19 @@ def create_appointment(db: Session, payload: AppointmentCreate) -> Appointment:
                 patient_id=payload.patient_id,
                 doctor_id=payload.doctor_id,
                 appointment_date=payload.appointment_date,
-                appointment_time=payload.appointment_time,
+                appointment_time=assigned_time,
                 reason=payload.reason,
                 consultation_fee=fee,
                 status=AppointmentStatus.ONGOING,
             )
             db.add(appt)
             db.commit()
-            return get_appointment_or_404(db, appt.id)
+            loaded = get_appointment_or_404(db, appt.id)
+            return _to_detail(
+                loaded,
+                requested_time=time(payload.appointment_time.hour, payload.appointment_time.minute),
+                time_auto_adjusted=auto_adjusted,
+            )
         except HTTPException:
             db.rollback()
             raise

@@ -108,17 +108,32 @@ export function formatTime(timeStr) {
   return `${hour12}:${String(m).padStart(2, '0')} ${period}`;
 }
 
-export function calculateAge(dobStr) {
-  if (!dobStr) return '—';
-  const dob = new Date(`${dobStr}T00:00:00`);
-  if (Number.isNaN(dob.getTime())) return '—';
+export function calculateAgeNumber(dobStr) {
+  if (!dobStr) return null;
+  const parts = String(dobStr).slice(0, 10).split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return null;
+  const [y, m, d] = parts;
+  const dob = new Date(y, m - 1, d);
+  if (dob.getFullYear() !== y || dob.getMonth() !== m - 1 || dob.getDate() !== d) return null;
   const today = new Date();
-  let age = today.getFullYear() - dob.getFullYear();
-  const m = today.getMonth() - dob.getMonth();
-  if (m < 0 || (m === 0 && today.getDate() < dob.getDate())) {
+  const todayMid = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  if (dob > todayMid) return null;
+  let age = todayMid.getFullYear() - y;
+  const monthDiff = todayMid.getMonth() - (m - 1);
+  if (monthDiff < 0 || (monthDiff === 0 && todayMid.getDate() < d)) {
     age -= 1;
   }
-  return age >= 0 ? age : '—';
+  return age >= 0 ? age : null;
+}
+
+export function isFutureDateISO(dobStr) {
+  if (!dobStr) return false;
+  return String(dobStr).slice(0, 10) > getTodayISO();
+}
+
+export function calculateAge(dobStr) {
+  const num = calculateAgeNumber(dobStr);
+  return num === null ? '—' : num;
 }
 
 export function getInitials(name = '') {

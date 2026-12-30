@@ -137,6 +137,8 @@ class AppointmentDetailResponse(AppointmentResponse):
 
     patient: AppointmentPatientSummary
     doctor: AppointmentDoctorSummary
+    requested_time: time | None = None
+    time_auto_adjusted: bool = False
 
 
 class AppointmentListResponse(BaseModel):

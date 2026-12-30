@@ -10,10 +10,12 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
-from app.models import Appointment, Patient, User, UserRole
+from app.models import Appointment, AppointmentStatus, Patient, User, UserRole
 from app.schemas.patient import (
     PatientAppointmentHistoryItem,
     PatientCreate,
+    PatientRelevantAppointment,
+    PatientResponse,
     PatientUpdate,
     calculate_age_from_dob,
 )
@@ -170,6 +172,69 @@ def create_patient(db: Session, payload: PatientCreate) -> tuple[Patient, str | 
     )
 
 
+def attach_relevant_appointments(
+    db: Session,
+    *,
+    patients: list[Patient],
+    current_user: User,
+) -> list[PatientResponse]:
+    """
+    Attach each patient's relevant appointment using ONE batched query.
+
+    Selection rule:
+    1. Prefer the earliest upcoming appointment (`appointment_date > today` OR
+       `appointment_date == today AND status == ONGOING`).
+    2. Otherwise, pick the most recent appointment by `(date, time)` descending.
+    3. If a patient has no appointments, `relevant_appointment` is `None`.
+    """
+    if not patients:
+        return []
+
+    patient_ids = [p.id for p in patients]
+    stmt = (
+        select(Appointment)
+        .options(joinedload(Appointment.doctor))
+        .where(Appointment.patient_id.in_(patient_ids))
+    )
+    if current_user.role == UserRole.DOCTOR and current_user.doctor_id is not None:
+        stmt = stmt.where(Appointment.doctor_id == current_user.doctor_id)
+
+    all_appts = db.scalars(stmt).all()
+    grouped: dict[int, list[Appointment]] = {}
+    for appt in all_appts:
+        grouped.setdefault(appt.patient_id, []).append(appt)
+
+    today = date.today()
+    out: list[PatientResponse] = []
+    for p in patients:
+        p_appts = grouped.get(p.id, [])
+        chosen: Appointment | None = None
+        if p_appts:
+            upcoming = [
+                a
+                for a in p_appts
+                if a.appointment_date > today
+                or (a.appointment_date == today and a.status == AppointmentStatus.ONGOING)
+            ]
+            if upcoming:
+                chosen = min(upcoming, key=lambda a: (a.appointment_date, a.appointment_time, a.id))
+            else:
+                chosen = max(p_appts, key=lambda a: (a.appointment_date, a.appointment_time, a.id))
+
+        base = PatientResponse.model_validate(p)
+        if chosen is not None:
+            base.relevant_appointment = PatientRelevantAppointment(
+                id=chosen.id,
+                appointment_code=chosen.appointment_code,
+                appointment_date=chosen.appointment_date,
+                appointment_time=chosen.appointment_time,
+                doctor_name=chosen.doctor.full_name,
+                status=chosen.status,
+            )
+        out.append(base)
+    return out
+
+
 def list_patients(
     db: Session,
     *,
@@ -179,7 +244,7 @@ def list_patients(
     search: str | None = None,
     gender: str | None = None,
     is_active: bool | None = None,
-) -> tuple[list[Patient], int, int]:
+) -> tuple[list[PatientResponse], int, int]:
     """Return role-scoped, filtered, paginated patient list with total and total_pages."""
     stmt = select(Patient)
 
@@ -218,7 +283,12 @@ def list_patients(
         .offset(offset)
         .limit(page_size)
     ).all()
-    return list(items), total, total_pages
+    enriched = attach_relevant_appointments(
+        db,
+        patients=list(items),
+        current_user=current_user,
+    )
+    return enriched, total, total_pages
 
 
 def get_patient_detail(

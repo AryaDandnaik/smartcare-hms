@@ -146,6 +146,17 @@ class PatientStatusUpdate(BaseModel):
     is_active: bool
 
 
+class PatientRelevantAppointment(BaseModel):
+    """Relevant upcoming (or most recent) appointment shown in Patient List."""
+
+    id: int
+    appointment_code: str
+    appointment_date: date
+    appointment_time: time
+    doctor_name: str
+    status: AppointmentStatus
+
+
 class PatientResponse(BaseModel):
     """Standard patient representation returned by patient endpoints."""
 
@@ -163,6 +174,7 @@ class PatientResponse(BaseModel):
     is_active: bool
     created_at: datetime
     updated_at: datetime
+    relevant_appointment: PatientRelevantAppointment | None = None
 
 
 class PatientDetailResponse(PatientResponse):

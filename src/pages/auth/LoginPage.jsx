@@ -8,10 +8,13 @@ import {
   EyeOff,
   ArrowRight,
   LockKeyhole,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import { Button } from '../../components/common/Button';
 import { Modal } from '../../components/common/Modal';
 import { useAuth } from '../../context/AuthContext';
+import { useTheme } from '../../context/ThemeContext';
 import { useToast } from '../../context/ToastContext';
 import { validateLoginForm } from '../../utils/validators';
 import { USER_ROLES } from '../../utils/constants';
@@ -26,6 +29,7 @@ export function LoginPage() {
     clearSessionExpiredMessage,
   } = useAuth();
   const { showToast } = useToast();
+  const { isDark, toggleTheme } = useTheme();
   const navigate = useNavigate();
 
   const [form, setForm] = useState({
@@ -96,13 +100,28 @@ export function LoginPage() {
 
       {/* Main Card */}
       <div className="bg-surface rounded-[10px] border border-line shadow-[var(--shadow-card)] p-6 sm:p-8">
-        <div>
-          <h2 className="text-[22px] font-medium text-ink tracking-tight leading-snug">
-            Welcome back
-          </h2>
-          <p className="text-[13px] text-ink-muted mt-1 leading-relaxed">
-            Sign in with your SmartCare staff username and password.
-          </p>
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h2 className="text-[22px] font-medium text-ink tracking-tight leading-snug">
+              Welcome back
+            </h2>
+            <p className="text-[13px] text-ink-muted mt-1 leading-relaxed">
+              Sign in with your SmartCare staff username and password.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={toggleTheme}
+            aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+            title={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+            className="p-2 rounded-lg border border-line bg-[#F9FAFB] text-ink-muted hover:text-ink transition-colors shrink-0"
+          >
+            {isDark ? (
+              <Sun className="h-4 w-4" strokeWidth={1.75} />
+            ) : (
+              <Moon className="h-4 w-4" strokeWidth={1.75} />
+            )}
+          </button>
         </div>
 
         <form onSubmit={handleSubmit} className="mt-6 space-y-4" noValidate>

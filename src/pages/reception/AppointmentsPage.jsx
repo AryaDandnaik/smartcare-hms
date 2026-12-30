@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   UserPlus,
@@ -9,6 +9,8 @@ import {
   Printer,
   ArrowRight,
   Loader2,
+  RotateCcw,
+  Clock,
 } from 'lucide-react';
 import { PageHeader } from '../../components/common/PageHeader';
 import { Card, CardHeader } from '../../components/common/Card';
@@ -19,15 +21,24 @@ import { Input } from '../../components/forms/Input';
 import { Select } from '../../components/forms/Select';
 import { DataTable } from '../../components/tables/DataTable';
 import { appointmentService, doctorService, patientService } from '../../services';
+import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { useDebounce } from '../../hooks/useDebounce';
-import { APPOINTMENT_STATUS, GENDERS, TIME_SLOTS } from '../../utils/constants';
 import {
+  APPOINTMENT_STATUS,
+  BLOOD_GROUPS,
+  GENDERS,
+  STORAGE_KEYS,
+  TIME_SLOTS,
+} from '../../utils/constants';
+import {
+  calculateAgeNumber,
   capitalize,
   formatCurrency,
   formatDate,
   formatTime,
   getTodayISO,
+  isFutureDateISO,
 } from '../../utils/formatters';
 
 function toApiTime(slot) {
@@ -35,16 +46,71 @@ function toApiTime(slot) {
   return slot.length === 5 ? `${slot}:00` : slot;
 }
 
+const EMPTY_NEW_PATIENT = {
+  full_name: '',
+  age: '',
+  date_of_birth: '',
+  gender: 'male',
+  mobile_number: '',
+  address: '',
+  emergency_contact: '',
+  blood_group: '',
+};
+
+function hasMeaningfulDraft(draft) {
+  if (!draft) return false;
+  const p = draft.newPatient || {};
+  const a = draft.appointment || {};
+  return Boolean(
+    (p.full_name || '').trim() ||
+      (p.mobile_number || '').trim() ||
+      (p.date_of_birth || '').trim() ||
+      String(p.age ?? '').trim() ||
+      (p.address || '').trim() ||
+      (p.emergency_contact || '').trim() ||
+      (p.blood_group || '').trim() ||
+      (a.reason || '').trim()
+  );
+}
+
+function getDraftKey(userId) {
+  return userId ? `${STORAGE_KEYS.REG_DRAFT_PREFIX}${userId}` : null;
+}
+
+function loadDraft(userId) {
+  const key = getDraftKey(userId);
+  if (!key) return null;
+  try {
+    const raw = sessionStorage.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function removeDraft(userId) {
+  const key = getDraftKey(userId);
+  if (!key) return;
+  try {
+    sessionStorage.removeItem(key);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function AppointmentsPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const { user } = useAuth();
   const { showToast } = useToast();
 
   const today = getTodayISO();
+  const draftHydratedRef = useRef(false);
+
   const [patientMode, setPatientMode] = useState(() =>
     searchParams.get('patient') ? 'existing' : 'new'
   );
-  const [ageOrDobMode, setAgeOrDobMode] = useState('age');
+  const [draftRestored, setDraftRestored] = useState(false);
 
   const [activeDoctors, setActiveDoctors] = useState([]);
   const [todaysBookings, setTodaysBookings] = useState([]);
@@ -52,15 +118,7 @@ export function AppointmentsPage() {
   const [submitting, setSubmitting] = useState(false);
   const [updatingId, setUpdatingId] = useState(null);
 
-  const [newPatient, setNewPatient] = useState({
-    full_name: '',
-    age: '',
-    date_of_birth: '',
-    gender: 'male',
-    mobile_number: '',
-    address: '',
-    emergency_contact: '',
-  });
+  const [newPatient, setNewPatient] = useState(EMPTY_NEW_PATIENT);
 
   // Existing patient search
   const [patientSearch, setPatientSearch] = useState('');
@@ -80,6 +138,42 @@ export function AppointmentsPage() {
   const [errors, setErrors] = useState({});
   const [submitError, setSubmitError] = useState('');
   const [lastBooking, setLastBooking] = useState(null);
+
+  // Restore temporary sessionStorage draft isolated to the authenticated user
+  useEffect(() => {
+    if (!user?.id || draftHydratedRef.current) return;
+    draftHydratedRef.current = true;
+    if (searchParams.get('patient')) return;
+
+    const saved = loadDraft(user.id);
+    if (saved && hasMeaningfulDraft(saved)) {
+      if (saved.newPatient) {
+        setNewPatient({ ...EMPTY_NEW_PATIENT, ...saved.newPatient });
+      }
+      if (saved.appointment) {
+        setAppointment((prev) => ({ ...prev, ...saved.appointment }));
+      }
+      if (saved.patientMode === 'new') {
+        setPatientMode('new');
+      }
+      setDraftRestored(true);
+    }
+  }, [user?.id, searchParams]);
+
+  // Persist incomplete New Patient registration draft in sessionStorage (never localStorage)
+  useEffect(() => {
+    if (!user?.id || !draftHydratedRef.current) return;
+    const key = getDraftKey(user.id);
+    if (!key) return;
+    const payload = { patientMode, newPatient, appointment };
+    if (patientMode === 'new' && hasMeaningfulDraft(payload)) {
+      try {
+        sessionStorage.setItem(key, JSON.stringify(payload));
+      } catch {
+        // Ignore quota/storage errors
+      }
+    }
+  }, [user?.id, patientMode, newPatient, appointment]);
 
   const loadReferenceData = useCallback(async () => {
     try {
@@ -163,16 +257,55 @@ export function AppointmentsPage() {
     if (errors.doctor_id) setErrors((prev) => ({ ...prev, doctor_id: '' }));
   };
 
-  const resetForms = () => {
-    setNewPatient({
-      full_name: '',
-      age: '',
-      date_of_birth: '',
-      gender: 'male',
-      mobile_number: '',
-      address: '',
-      emergency_contact: '',
-    });
+  // Feature 5: DOB ↔ Age Synchronization
+  const handleDobChange = (dobValue) => {
+    if (!dobValue) {
+      setNewPatient((p) => ({ ...p, date_of_birth: '', age: '' }));
+      setErrors((prev) => ({ ...prev, date_of_birth: '', age: '' }));
+      return;
+    }
+    if (isFutureDateISO(dobValue)) {
+      setNewPatient((p) => ({ ...p, date_of_birth: dobValue, age: '' }));
+      setErrors((prev) => ({
+        ...prev,
+        date_of_birth: 'Date of birth cannot be in the future.',
+        age: '',
+      }));
+      return;
+    }
+    const derived = calculateAgeNumber(dobValue);
+    if (derived === null || derived > 150) {
+      setNewPatient((p) => ({ ...p, date_of_birth: dobValue, age: '' }));
+      setErrors((prev) => ({
+        ...prev,
+        date_of_birth: 'Enter a valid date of birth (age 0–150 years).',
+        age: '',
+      }));
+      return;
+    }
+    setNewPatient((p) => ({ ...p, date_of_birth: dobValue, age: String(derived) }));
+    setErrors((prev) => ({ ...prev, date_of_birth: '', age: '' }));
+  };
+
+  const handleAgeChange = (ageValue) => {
+    // Only editable when DOB is blank (verified DOB is always source of truth).
+    setNewPatient((p) => ({ ...p, age: ageValue }));
+    if (ageValue !== '') {
+      const num = Number(ageValue);
+      if (Number.isNaN(num) || num < 0 || num > 150 || !Number.isInteger(num)) {
+        setErrors((prev) => ({ ...prev, age: 'Enter a whole number between 0 and 150.' }));
+      } else {
+        setErrors((prev) => ({ ...prev, age: '' }));
+      }
+    } else if (errors.age) {
+      setErrors((prev) => ({ ...prev, age: '' }));
+    }
+  };
+
+  const clearDraftAndReset = (showNotice = false) => {
+    removeDraft(user?.id);
+    setDraftRestored(false);
+    setNewPatient(EMPTY_NEW_PATIENT);
     setSelectedPatient(null);
     setPatientSearch('');
     setAppointment((prev) => ({
@@ -182,6 +315,26 @@ export function AppointmentsPage() {
     }));
     setErrors({});
     setSubmitError('');
+    if (showNotice) {
+      showToast('Registration draft cleared.', 'info');
+    }
+  };
+
+  const notifyBookingSuccess = (patientObj, apptObj, isNewPatient) => {
+    const timeLabel = formatTime(apptObj.appointment_time);
+    if (apptObj.time_auto_adjusted && apptObj.requested_time) {
+      showToast(
+        `${isNewPatient ? `Registered ${patientObj.full_name} & booked` : 'Booked'} ${apptObj.appointment_code}. Requested ${formatTime(apptObj.requested_time)} was busy — assigned ${timeLabel}.`,
+        'warning'
+      );
+    } else {
+      showToast(
+        isNewPatient
+          ? `Registered ${patientObj.full_name} (${patientObj.patient_code}) & booked ${apptObj.appointment_code} at ${timeLabel}.`
+          : `Appointment ${apptObj.appointment_code} booked for ${patientObj.full_name} at ${timeLabel}.`,
+        'success'
+      );
+    }
   };
 
   const handleSubmitNew = async (e) => {
@@ -189,13 +342,25 @@ export function AppointmentsPage() {
     if (submitting) return;
     const nextErrors = {};
     if (!newPatient.full_name.trim()) nextErrors.full_name = 'Full name is required.';
-    if (ageOrDobMode === 'age') {
-      if (newPatient.age === '' || Number(newPatient.age) < 0 || Number(newPatient.age) > 150) {
-        nextErrors.age = 'Enter a valid age (0–150).';
+
+    if (newPatient.date_of_birth) {
+      if (isFutureDateISO(newPatient.date_of_birth)) {
+        nextErrors.date_of_birth = 'Date of birth cannot be in the future.';
+      } else {
+        const calc = calculateAgeNumber(newPatient.date_of_birth);
+        if (calc === null || calc > 150) {
+          nextErrors.date_of_birth = 'Enter a valid date of birth (age 0–150 years).';
+        }
       }
-    } else if (!newPatient.date_of_birth) {
-      nextErrors.date_of_birth = 'Select date of birth.';
+    } else if (newPatient.age === '') {
+      nextErrors.age = 'Enter Date of Birth or Age.';
+    } else {
+      const num = Number(newPatient.age);
+      if (Number.isNaN(num) || !Number.isInteger(num) || num < 0 || num > 150) {
+        nextErrors.age = 'Enter a whole number between 0 and 150.';
+      }
     }
+
     if (!newPatient.mobile_number.trim()) nextErrors.mobile_number = 'Mobile number is required.';
     if (!appointment.doctor_id) nextErrors.doctor_id = 'Select an active doctor.';
     if (!appointment.appointment_date) nextErrors.appointment_date = 'Select date.';
@@ -204,7 +369,7 @@ export function AppointmentsPage() {
 
     if (Object.keys(nextErrors).length > 0) {
       setErrors(nextErrors);
-      showToast('Please fill in the required fields.', 'error');
+      showToast('Please fix the highlighted fields.', 'error');
       return;
     }
 
@@ -212,14 +377,15 @@ export function AppointmentsPage() {
     setSubmitError('');
     let createdPatient = null;
     try {
-      // Step 1: Register patient in MySQL
+      // Never invent a fake DOB when only Age is supplied.
+      // (`blood_group` is preserved in draft UI only; backend `patients` schema does not store it yet.)
       const patientPayload = {
         full_name: newPatient.full_name.trim(),
         gender: newPatient.gender,
         mobile_number: newPatient.mobile_number.trim(),
         address: newPatient.address.trim() || null,
         emergency_contact: newPatient.emergency_contact.trim() || null,
-        ...(ageOrDobMode === 'dob'
+        ...(newPatient.date_of_birth
           ? { date_of_birth: newPatient.date_of_birth }
           : { age: Number(newPatient.age) }),
       };
@@ -229,7 +395,6 @@ export function AppointmentsPage() {
         showToast(patientRes.warning, 'warning');
       }
 
-      // Step 2: Book appointment referencing backend patient.id & doctor.id
       const aptPayload = {
         patient_id: createdPatient.id,
         doctor_id: Number(appointment.doctor_id),
@@ -243,20 +408,17 @@ export function AppointmentsPage() {
       const createdAppt = await appointmentService.create(aptPayload);
 
       setLastBooking({ patient: createdPatient, appointment: createdAppt });
-      showToast(
-        `Registered ${createdPatient.full_name} (${createdPatient.patient_code}) & booked ${createdAppt.appointment_code}.`,
-        'success'
-      );
-      resetForms();
+      notifyBookingSuccess(createdPatient, createdAppt, true);
+      clearDraftAndReset(false);
       await loadReferenceData();
     } catch (err) {
       if (createdPatient) {
-        // Patient was already saved — switch to Existing Patient so retry books
-        // without trying to register the same patient a second time.
+        removeDraft(user?.id);
+        setDraftRestored(false);
         setSelectedPatient(createdPatient);
         setPatientMode('existing');
         setSubmitError(
-          `Patient ${createdPatient.full_name} (${createdPatient.patient_code}) was registered, but booking failed: ${err.message} Pick another time slot and click Book Appointment.`
+          `Patient ${createdPatient.full_name} (${createdPatient.patient_code}) was registered, but booking failed: ${err.message} Pick another time and click Book Appointment.`
         );
       } else {
         setSubmitError(err.message || 'Unable to register patient and book appointment.');
@@ -297,11 +459,8 @@ export function AppointmentsPage() {
           : {}),
       });
       setLastBooking({ patient: selectedPatient, appointment: createdAppt });
-      showToast(
-        `Appointment ${createdAppt.appointment_code} booked for ${selectedPatient.full_name}.`,
-        'success'
-      );
-      resetForms();
+      notifyBookingSuccess(selectedPatient, createdAppt, false);
+      clearDraftAndReset(false);
       await loadReferenceData();
     } catch (err) {
       setSubmitError(err.message || 'Unable to book appointment.');
@@ -390,6 +549,8 @@ export function AppointmentsPage() {
     },
   ];
 
+  const hasDraftData = patientMode === 'new' && hasMeaningfulDraft({ newPatient, appointment });
+
   return (
     <div>
       <PageHeader
@@ -418,9 +579,7 @@ export function AppointmentsPage() {
         >
           <div
             className={`h-9 w-9 rounded-lg flex items-center justify-center shrink-0 ${
-              patientMode === 'new'
-                ? 'bg-teal-600 text-white'
-                : 'bg-[#F4F7FA] text-ink-muted'
+              patientMode === 'new' ? 'bg-teal-600 text-white' : 'bg-[#F4F7FA] text-ink-muted'
             }`}
           >
             <UserPlus className="h-4 w-4" />
@@ -460,13 +619,30 @@ export function AppointmentsPage() {
         </button>
       </div>
 
+      {/* Draft Restored Notice */}
+      {draftRestored && patientMode === 'new' && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-teal-100 bg-teal-50 px-4 py-2.5 text-xs text-ink">
+          <span>
+            Incomplete registration draft restored from this browser session (cleared on submit or logout).
+          </span>
+          <Button
+            size="xs"
+            variant="outline"
+            icon={RotateCcw}
+            onClick={() => clearDraftAndReset(true)}
+          >
+            Clear Draft
+          </Button>
+        </div>
+      )}
+
       {/* Confirmation Banner */}
       {lastBooking && (
         <Card className="mb-5 border-success-border bg-success-soft">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-start gap-3">
               <CheckCircle2 className="h-5 w-5 text-success shrink-0 mt-0.5" />
-              <div className="text-sm space-y-0.5">
+              <div className="text-sm space-y-1">
                 <p className="font-medium text-ink">
                   Appointment Confirmed —{' '}
                   <span className="tabular-nums">{lastBooking.appointment.appointment_code}</span>
@@ -476,10 +652,21 @@ export function AppointmentsPage() {
                   {lastBooking.patient.patient_code}) ·{' '}
                   {lastBooking.appointment.doctor?.full_name} ·{' '}
                   {formatDate(lastBooking.appointment.appointment_date)} at{' '}
-                  {formatTime(lastBooking.appointment.appointment_time)} · Fee:{' '}
-                  {formatCurrency(lastBooking.appointment.consultation_fee, 'INR')} · Status:{' '}
+                  <strong className="text-ink tabular-nums">
+                    {formatTime(lastBooking.appointment.appointment_time)}
+                  </strong>{' '}
+                  · Fee: {formatCurrency(lastBooking.appointment.consultation_fee, 'INR')} · Status:{' '}
                   <strong className="text-teal-600">{lastBooking.appointment.status}</strong>
                 </p>
+                {lastBooking.appointment.time_auto_adjusted &&
+                  lastBooking.appointment.requested_time && (
+                    <p className="inline-flex items-center gap-1.5 rounded-md border border-warning-border bg-warning-soft px-2.5 py-1 text-[11px] text-warning font-medium">
+                      <Clock className="h-3.5 w-3.5 shrink-0" />
+                      Requested {formatTime(lastBooking.appointment.requested_time)} was already
+                      booked — automatically assigned{' '}
+                      {formatTime(lastBooking.appointment.appointment_time)}.
+                    </p>
+                  )}
               </div>
             </div>
             <div className="flex items-center gap-2">
@@ -526,60 +713,17 @@ export function AppointmentsPage() {
                   title="Patient Details"
                   subtitle="A unique Patient Code (PAT-YYYY-XXXX) is generated automatically by the backend"
                 />
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
                   <Input
                     label="Full Name"
                     required
                     placeholder="e.g., Aarav Patel"
+                    className="lg:col-span-2"
                     value={newPatient.full_name}
                     onChange={(e) => setNewPatient((p) => ({ ...p, full_name: e.target.value }))}
                     error={errors.full_name}
                   />
 
-                  <div>
-                    <div className="flex items-center justify-between mb-1.5">
-                      <label className="text-xs font-medium text-ink">
-                        {ageOrDobMode === 'age' ? 'Age (Years)' : 'Date of Birth'}{' '}
-                        <span className="text-danger">*</span>
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => setAgeOrDobMode((m) => (m === 'age' ? 'dob' : 'age'))}
-                        className="text-[11px] font-medium text-teal-600 hover:text-teal-700"
-                      >
-                        Use {ageOrDobMode === 'age' ? 'DOB' : 'Age'}
-                      </button>
-                    </div>
-                    {ageOrDobMode === 'age' ? (
-                      <Input
-                        type="number"
-                        min="0"
-                        max="150"
-                        placeholder="e.g., 34"
-                        value={newPatient.age}
-                        onChange={(e) => setNewPatient((p) => ({ ...p, age: e.target.value }))}
-                        error={errors.age}
-                      />
-                    ) : (
-                      <Input
-                        type="date"
-                        max={today}
-                        value={newPatient.date_of_birth}
-                        onChange={(e) =>
-                          setNewPatient((p) => ({ ...p, date_of_birth: e.target.value }))
-                        }
-                        error={errors.date_of_birth}
-                      />
-                    )}
-                  </div>
-
-                  <Select
-                    label="Gender"
-                    required
-                    options={GENDERS}
-                    value={newPatient.gender}
-                    onChange={(e) => setNewPatient((p) => ({ ...p, gender: e.target.value }))}
-                  />
                   <Input
                     label="Mobile Number"
                     required
@@ -590,12 +734,56 @@ export function AppointmentsPage() {
                     }
                     error={errors.mobile_number}
                   />
-                  <Input
-                    label="Address"
-                    placeholder="Street, area, city"
-                    value={newPatient.address}
-                    onChange={(e) => setNewPatient((p) => ({ ...p, address: e.target.value }))}
+
+                  <Select
+                    label="Gender"
+                    required
+                    options={GENDERS}
+                    value={newPatient.gender}
+                    onChange={(e) => setNewPatient((p) => ({ ...p, gender: e.target.value }))}
                   />
+
+                  <Input
+                    label="Date of Birth"
+                    type="date"
+                    max={today}
+                    value={newPatient.date_of_birth}
+                    onChange={(e) => handleDobChange(e.target.value)}
+                    error={errors.date_of_birth}
+                    hint={
+                      newPatient.date_of_birth && !errors.date_of_birth
+                        ? 'Verified DOB — Age auto-calculated'
+                        : 'Optional if only Age is known'
+                    }
+                  />
+
+                  <Input
+                    label="Age (Years)"
+                    type="number"
+                    min="0"
+                    max="150"
+                    step="1"
+                    required={!newPatient.date_of_birth}
+                    disabled={Boolean(newPatient.date_of_birth) && !errors.date_of_birth}
+                    placeholder="e.g., 34"
+                    value={newPatient.age}
+                    onChange={(e) => handleAgeChange(e.target.value)}
+                    error={errors.age}
+                    hint={
+                      newPatient.date_of_birth && !errors.date_of_birth
+                        ? 'Calculated from Date of Birth'
+                        : 'Age alone cannot determine exact DOB; DOB stays blank.'
+                    }
+                  />
+
+                  <Select
+                    label="Blood Group (Optional)"
+                    placeholder="Not specified"
+                    options={BLOOD_GROUPS}
+                    value={newPatient.blood_group}
+                    onChange={(e) => setNewPatient((p) => ({ ...p, blood_group: e.target.value }))}
+                  />
+
                   <Input
                     label="Emergency Contact (Optional)"
                     placeholder="Name & mobile number"
@@ -603,6 +791,14 @@ export function AppointmentsPage() {
                     onChange={(e) =>
                       setNewPatient((p) => ({ ...p, emergency_contact: e.target.value }))
                     }
+                  />
+
+                  <Input
+                    label="Address"
+                    placeholder="Street, area, city"
+                    className="md:col-span-2 lg:col-span-4"
+                    value={newPatient.address}
+                    onChange={(e) => setNewPatient((p) => ({ ...p, address: e.target.value }))}
                   />
                 </div>
               </div>
@@ -698,7 +894,7 @@ export function AppointmentsPage() {
             <div className="pt-5 border-t border-line">
               <CardHeader
                 title="Appointment Details"
-                subtitle="Status will be set to ONGOING and added to the selected doctor's queue"
+                subtitle="If the selected time is already booked for this doctor, the backend automatically assigns the next free minute."
               />
               {activeDoctors.length === 0 ? (
                 <div className="rounded-lg border border-warning-border bg-warning-soft px-3.5 py-2.5 text-xs text-warning">
@@ -736,15 +932,17 @@ export function AppointmentsPage() {
                     }
                     error={errors.appointment_date}
                   />
-                  <Select
+                  <Input
                     label="Appointment Time"
+                    type="time"
                     required
                     value={appointment.time_slot}
                     onChange={(e) =>
                       setAppointment((p) => ({ ...p, time_slot: e.target.value }))
                     }
-                    options={TIME_SLOTS.map((s) => ({ value: s, label: formatTime(s) }))}
+                    hint="Auto-shifts +1 min if busy"
                     error={errors.time_slot}
+                    inputClassName="tabular-nums"
                   />
                   <Input
                     label="Consultation Fee (INR)"
@@ -777,22 +975,34 @@ export function AppointmentsPage() {
               )}
             </div>
 
-            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-line">
-              <Button variant="outline" disabled={submitting} onClick={resetForms}>
-                Clear
-              </Button>
-              <Button
-                type="submit"
-                variant="secondary"
-                size="lg"
-                loading={submitting}
-                disabled={submitting || activeDoctors.length === 0}
-                icon={patientMode === 'new' ? UserPlus : CalendarPlus}
-              >
-                {patientMode === 'new'
-                  ? 'Register Patient & Book Appointment'
-                  : 'Book Appointment'}
-              </Button>
+            <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-line">
+              <div className="text-[11px] text-ink-muted">
+                {hasDraftData
+                  ? 'Draft auto-saved in this tab session.'
+                  : 'No patient record is saved until you submit.'}
+              </div>
+              <div className="flex items-center gap-2.5">
+                <Button
+                  variant="outline"
+                  disabled={submitting}
+                  icon={RotateCcw}
+                  onClick={() => clearDraftAndReset(hasDraftData)}
+                >
+                  {hasDraftData ? 'Clear Draft' : 'Clear'}
+                </Button>
+                <Button
+                  type="submit"
+                  variant="secondary"
+                  size="lg"
+                  loading={submitting}
+                  disabled={submitting || activeDoctors.length === 0}
+                  icon={patientMode === 'new' ? UserPlus : CalendarPlus}
+                >
+                  {patientMode === 'new'
+                    ? 'Register Patient & Book Appointment'
+                    : 'Book Appointment'}
+                </Button>
+              </div>
             </div>
           </form>
         )}

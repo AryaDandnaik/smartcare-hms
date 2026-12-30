@@ -1,9 +1,10 @@
-import { Menu, HelpCircle, SwatchBook, LogOut, ChevronDown } from 'lucide-react';
+import { Menu, HelpCircle, SwatchBook, LogOut, ChevronDown, Sun, Moon } from 'lucide-react';
 import { Breadcrumb } from '../common/Breadcrumb';
 import { Avatar } from '../common/Avatar';
 import { Dropdown } from '../common/Dropdown';
 import { GlobalSearch } from './GlobalSearch';
 import { NotificationPanel } from './NotificationPanel';
+import { useTheme } from '../../context/ThemeContext';
 
 export function Topbar({
   onOpenMobileMenu,
@@ -15,6 +16,8 @@ export function Topbar({
   onLogout,
   onNavigateDesignSystem,
 }) {
+  const { isDark, toggleTheme } = useTheme();
+
   return (
     <header className="sticky top-0 z-20 h-16 bg-surface border-b border-line px-4 sm:px-6 flex items-center justify-between gap-3 print:hidden">
       {/* Left: Mobile drawer button + Breadcrumbs */}
@@ -39,6 +42,20 @@ export function Topbar({
         {extraRight}
 
         <NotificationPanel />
+
+        <button
+          type="button"
+          onClick={toggleTheme}
+          aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+          title={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+          className="p-2 rounded-lg text-ink-muted hover:text-ink hover:bg-[#F4F7FA] transition-colors"
+        >
+          {isDark ? (
+            <Sun className="h-[18px] w-[18px]" strokeWidth={1.75} />
+          ) : (
+            <Moon className="h-[18px] w-[18px]" strokeWidth={1.75} />
+          )}
+        </button>
 
         <button
           type="button"

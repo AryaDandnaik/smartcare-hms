@@ -1,5 +1,7 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme {
   /* =========================================================
      SmartCare Clinical SaaS — Official Design Tokens
@@ -127,14 +129,105 @@
   background: #94a3b8;
 }
 
+/* =========================================================
+   SmartCare Dark Mode — Preserves Navy (#142C45) & Teal (#147D83)
+   ========================================================= */
+html.dark {
+  --color-page: #0B1622;
+  --color-surface: #112233;
+  --color-ink: #E6EDF5;
+  --color-ink-muted: #94A3B8;
+  --color-line: #23384D;
+
+  --color-teal-50: #11323A;
+  --color-teal-100: #17444E;
+  --color-teal-600: #22A2AA;
+  --color-teal-700: #2FB8C0;
+
+  --color-success: #34B382;
+  --color-success-soft: #102B22;
+  --color-success-border: #1E5442;
+
+  --color-warning: #E0A444;
+  --color-warning-soft: #2B2111;
+  --color-warning-border: #5E451E;
+
+  --color-danger: #EF7373;
+  --color-danger-soft: #2D1618;
+  --color-danger-border: #5E2B2F;
+
+  --shadow-card: 0 1px 2px 0 rgb(0 0 0 / 0.35);
+  --shadow-card-hover: 0 4px 12px -2px rgb(0 0 0 / 0.45);
+  --shadow-overlay: 0 14px 32px -6px rgb(0 0 0 / 0.6);
+}
+
+/* Harmonize subtle secondary surface utility classes used across pages/components */
+html.dark .bg-\[\#F9FAFB\],
+html.dark .bg-\[\#F9FAFB\]\/70,
+html.dark .bg-\[\#F9FAFB\]\/50 {
+  background-color: #162A3E !important;
+}
+
+html.dark .bg-\[\#F4F7FA\] {
+  background-color: #193047 !important;
+}
+
+html.dark .hover\:bg-\[\#F9FAFB\]:hover,
+html.dark .hover\:bg-\[\#F9FAFB\]\/70:hover,
+html.dark .hover\:bg-\[\#F4F7FA\]:hover {
+  background-color: #1C354E !important;
+}
+
+html.dark .disabled\:bg-\[\#F4F7FA\]:disabled {
+  background-color: #0E1C2B !important;
+}
+
+html.dark .hover\:border-\[\#cfd7e2\]:hover {
+  border-color: #36526E !important;
+}
+
+html.dark input,
+html.dark select,
+html.dark textarea {
+  color-scheme: dark;
+}
+
+html.dark ::-webkit-scrollbar-thumb {
+  background: #2C4661;
+}
+
+html.dark ::-webkit-scrollbar-thumb:hover {
+  background: #3E5F82;
+}
+
 @media print {
+  html.dark {
+    --color-page: #FFFFFF;
+    --color-surface: #FFFFFF;
+    --color-ink: #1D2939;
+    --color-ink-muted: #667085;
+    --color-line: #E4E9EF;
+    --color-teal-50: #E8F4F3;
+    --color-teal-100: #d1ebed;
+    --color-teal-600: #147D83;
+    --color-success: #16845B;
+    --color-success-soft: #ECF7F2;
+    --color-success-border: #C3E5D5;
+    --color-warning: #C58B32;
+    --color-warning-soft: #FCF6EA;
+    --color-danger: #D65353;
+    --color-danger-soft: #FBEFEF;
+  }
   body {
     background: #ffffff !important;
+    color: #1D2939 !important;
   }
   .print-area {
     box-shadow: none !important;
     border: none !important;
     padding: 0 !important;
     margin: 0 !important;
+    background: #ffffff !important;
+    color: #1D2939 !important;
   }
 }

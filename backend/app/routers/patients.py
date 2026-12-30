@@ -63,7 +63,7 @@ def list_patients(
         is_active=is_active,
     )
     return PatientListResponse(
-        items=[PatientResponse.model_validate(p) for p in items],
+        items=items,
         total=total,
         page=page,
         page_size=page_size,
